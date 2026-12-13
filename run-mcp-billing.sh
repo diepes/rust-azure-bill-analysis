@@ -6,7 +6,7 @@
 
 
 cd bill_analysis
-cargo run --release --bin bill_analysis_mcp -- --data-dir ~/Documents/Azure-billing/ --port 8091
+cargo run --release --bin bill_analysis_mcp -- --data-dir ~/Documents/Azure-billing/ --no-auth --port 8091
 
 # --no-auth
 

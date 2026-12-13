@@ -132,13 +132,32 @@ pub async fn load_bill_async(
             let bills = blob
                 .load_bills_for_month(year, month, filter_opts)
                 .await
-                .unwrap_or_else(|e| panic!("Failed to load bill from blob for {month_str}: {e}"));
+                .unwrap_or_else(|e| {
+                    log::error!("{}", format_blob_load_error(&month_str, &e.to_string()));
+                    std::process::exit(1);
+                });
             return (bills, month_str);
         }
     }
 
     // Fall back to the sync path — will surface the original error if the path is invalid.
     load_bill(file_or_folder, filter_opts, debug)
+}
+
+fn format_blob_load_error(month: &str, error: &str) -> String {
+    let mut message = format!("Failed to load bill from blob for {month}: {error}");
+    if error.starts_with("401:")
+        && error.contains("Issuer validation failed")
+        && error.contains("Issuer did not match")
+    {
+        message.push_str(
+            "\nThe Azure credential may be authenticated to the wrong tenant for the storage account. \
+             For Azure CLI credentials, sign in to the storage account's tenant:\n\
+             \x20 az login --tenant <storage-account-tenant-id>\n\
+             If using a service principal or another credential, check its tenant configuration.",
+        );
+    }
+    message
 }
 
 pub fn display_total_cost_summary(bills: &Bills, description: &str) {
@@ -241,7 +260,7 @@ fn f64_to_currency(value: f64, decimal_places: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::BillRepository;
+    use super::{BillRepository, format_blob_load_error};
 
     #[test]
     fn bill_repository_accessible_from_crate_root() {
@@ -249,5 +268,28 @@ mod tests {
         // and external consumers can use `bill_analysis::BillRepository` without
         // knowing the internal module path.
         let _: fn(_, _) -> BillRepository = BillRepository::new;
+    }
+
+    #[test]
+    fn blob_issuer_mismatch_suggests_storage_tenant_login() {
+        let error = "401: <Error><Code>InvalidAuthenticationInfo</Code><AuthenticationErrorDetail>Issuer validation failed. Issuer did not match.</AuthenticationErrorDetail></Error>";
+        let message = format_blob_load_error("2026-11", error);
+        assert!(message.contains("2026-11"));
+        assert!(message.contains(error));
+        assert!(message.contains("az login --tenant <storage-account-tenant-id>"));
+        assert!(message.contains("service principal"));
+    }
+
+    #[test]
+    fn other_blob_errors_do_not_suggest_tenant_login() {
+        for error in [
+            "401: <Error>InvalidAuthenticationInfo</Error>",
+            "403: Issuer validation failed. Issuer did not match.",
+            "No manifest.json found",
+        ] {
+            let message = format_blob_load_error("2026-11", error);
+            assert!(message.contains(error));
+            assert!(!message.contains("az login"));
+        }
     }
 }

@@ -35,6 +35,8 @@ pub struct SummaryData<'a> {
     // Subtract old in pub fn display_cost_by_filter() in display.rs
     // Totals per CostType & Name e.g. (RG, Test01)
     pub per_type: std::collections::HashMap<(CostType, String), CostTotal>,
+    pub resource_counts: std::collections::HashMap<(CostType, String), i64>,
+    pub distinct_resource_count: Option<i64>,
     // bill_details record cost per filter category e.g. name_regex, rg_regex, subs_regex, meter_category
     pub details: std::collections::HashSet<String>,
     pub filtered_cost_total: Nzd,
@@ -42,6 +44,32 @@ pub struct SummaryData<'a> {
     pub reservations: std::collections::HashMap<(String, u8), ReservationInfo<'a>>, // flex type, day of month
 }
 impl<'a> SummaryData<'a> {
+    pub fn resource_count_totals(&self, cost_type: CostType) -> Option<(i64, i64)> {
+        self.distinct_resource_count.map(|unique| {
+            let sum = self
+                .resource_counts
+                .iter()
+                .filter(|((group, _), _)| *group == cost_type)
+                .map(|(_, count)| count)
+                .sum();
+            (sum, unique)
+        })
+    }
+
+    pub fn validate_resource_count_totals(&self) -> Result<(), String> {
+        for cost_type in [CostType::MeterCategory, CostType::MeterSubCategory] {
+            if let Some((sum, unique)) = self.resource_count_totals(cost_type)
+                && sum != unique
+            {
+                return Err(format!(
+                    "{} resource counts differ: sum {sum}, unique {unique}; resource IDs can appear in multiple groups",
+                    cost_type.as_str()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Accumulate a single bill row's cost into `per_type` under the given key.
     /// On first insertion the source is `Original`; on subsequent rows the costs are summed.
     pub fn accumulate(
@@ -91,6 +119,12 @@ impl<'a> SummaryData<'a> {
                     cost_unreserved: -prev_cost.cost_unreserved,
                     source: CostSource::Secondary,
                 });
+        }
+        for (key, count) in &prev.resource_counts {
+            *self.resource_counts.entry(key.clone()).or_default() -= count;
+        }
+        if let Some(count) = prev.distinct_resource_count {
+            *self.distinct_resource_count.get_or_insert(0) -= count;
         }
         self.details.extend(prev.details.iter().cloned());
     }

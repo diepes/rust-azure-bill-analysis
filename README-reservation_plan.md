@@ -18,7 +18,7 @@ Retrieves Azure reservations using the Azure CLI and displays monthly distributi
    ```
    MANAGEMENT_SUBSCRIPTION_ID=your-subscription-id-here
    ```
-   
+
    You can get your subscription ID using:
    ```bash
    az account show --query id -o tsv
@@ -31,7 +31,7 @@ If no `.env` file is present, the tool will automatically use the currently acti
 ## Usage
 
        cd reservation_plan
-       cargo run --release
+       cargo run --release --
 
 ## Command-line Options
 

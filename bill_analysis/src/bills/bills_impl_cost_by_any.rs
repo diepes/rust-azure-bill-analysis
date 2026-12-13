@@ -5,6 +5,8 @@ use crate::bills::cost_type_enum::CostType;
 // use crate::bills::ReservationInfo;
 use crate::bills::bills_sum_data::SummaryData;
 use crate::money::{Nzd, Usd};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 // use crate::RESERVATION_SUMMARY;
 
 impl Bills {
@@ -15,8 +17,18 @@ impl Bills {
     //         set of filtered resource groups,
     //     and HashMap of filtered cost per category(each category total - total filtered cost)
     pub fn cost_by_any_summary(&self, filter: &BillFilter) -> SummaryData<'_> {
+        self.cost_by_any_summary_with_counts(filter, false)
+    }
+
+    pub fn cost_by_any_summary_with_counts(
+        &self,
+        filter: &BillFilter,
+        count: bool,
+    ) -> SummaryData<'_> {
         // collect set of resource groups in set rgs
         let mut summary_data = SummaryData::default();
+        let mut category_ids: HashMap<&str, HashSet<ResourceId<'_>>> = HashMap::new();
+        let mut subcategory_ids: HashMap<(&str, &str), HashSet<ResourceId<'_>>> = HashMap::new();
         // bill_details record cost per filter category e.g. name_regex, rg_regex, subs_regex, meter_category
         // per_type
         // iter through bills, get total and update new bill_details for each category.
@@ -45,6 +57,17 @@ impl Bills {
                 flag_match = false; // if filter set and no match skip
             }
             if flag_match {
+                if count && !bill.resource_id.trim().is_empty() {
+                    let id = ResourceId(bill.resource_id.trim());
+                    category_ids
+                        .entry(&bill.meter_category)
+                        .or_default()
+                        .insert(id);
+                    subcategory_ids
+                        .entry((&bill.meter_category, &bill.meter_sub_category))
+                        .or_default()
+                        .insert(id);
+                }
                 // if flag_match still true (no filter above excluded this bill) add to summary_data
                 // record cost against resource_name, resource_group, subscription_name, meter_category, tag
                 let cost_unreserved = bill.unit_price * bill.quantity;
@@ -241,7 +264,48 @@ impl Bills {
         // bill_details should have same cost total for each category
         summary_data.filtered_cost_total = filtered_total.0;
         summary_data.filtered_cost_total_usd = filtered_total.1;
+        if count {
+            let unique_ids: HashSet<ResourceId<'_>> = category_ids
+                .values()
+                .flat_map(|ids| ids.iter().copied())
+                .collect();
+            summary_data.distinct_resource_count = Some(unique_ids.len() as i64);
+        }
+        for (category, ids) in category_ids {
+            summary_data.resource_counts.insert(
+                (CostType::MeterCategory, category.to_string()),
+                ids.len() as i64,
+            );
+        }
+        for ((category, subcategory), ids) in subcategory_ids {
+            summary_data.resource_counts.insert(
+                (
+                    CostType::MeterSubCategory,
+                    format!("{category}__{subcategory}"),
+                ),
+                ids.len() as i64,
+            );
+        }
         summary_data
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ResourceId<'a>(&'a str);
+
+impl PartialEq for ResourceId<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for ResourceId<'_> {}
+
+impl Hash for ResourceId<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for byte in self.0.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
     }
 }
 
@@ -249,6 +313,7 @@ impl Bills {
 mod tests {
     use std::path::PathBuf;
 
+    use crate::bills::bill_entry::BillEntry;
     use crate::bills::bill_filter::BillFilter;
     use crate::bills::bills_sum_data::{CostSource, CostTotal};
     use crate::bills::cost_type_enum::CostType;
@@ -260,6 +325,139 @@ mod tests {
     static FILTER_OPTS: FilterOpts = FilterOpts {
         case_sensitive: true,
     };
+
+    fn count_filter(subscription: Option<&str>) -> BillFilter {
+        BillFilter::new(
+            None,
+            None,
+            subscription.map(str::to_string),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &FILTER_OPTS,
+        )
+        .unwrap()
+    }
+
+    fn count_entry(id: &str, subcategory: &str, subscription: &str) -> BillEntry {
+        BillEntry {
+            resource_id: id.to_string(),
+            meter_category: "Compute".to_string(),
+            meter_sub_category: subcategory.to_string(),
+            subscription_name: subscription.to_string(),
+            cost: Nzd(1.0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn counts_distinct_ids_per_meter_after_filtering() {
+        let bills = crate::bills::Bills {
+            bills: vec![
+                count_entry("/subscriptions/one/VM1", "A", "prod"),
+                count_entry("/subscriptions/one/vm1", "A", "prod"),
+                count_entry("/subscriptions/one/vm1", "B", "prod"),
+                count_entry("/subscriptions/two/vm1", "A", "prod"),
+                count_entry("", "A", "prod"),
+                count_entry("/subscriptions/one/vm2", "A", "nonprod"),
+            ],
+            ..Default::default()
+        };
+        let filter = count_filter(Some("^prod$"));
+        let summary = bills.cost_by_any_summary_with_counts(&filter, true);
+        assert_eq!(
+            summary.resource_counts[&(CostType::MeterCategory, "Compute".into())],
+            2
+        );
+        assert_eq!(
+            summary.resource_counts[&(CostType::MeterSubCategory, "Compute__A".into())],
+            2
+        );
+        assert_eq!(
+            summary.resource_counts[&(CostType::MeterSubCategory, "Compute__B".into())],
+            1
+        );
+        assert_eq!(summary.filtered_cost_total, Nzd(5.0));
+        assert_eq!(
+            summary.resource_count_totals(CostType::MeterCategory),
+            Some((2, 2))
+        );
+        assert_eq!(
+            summary.resource_count_totals(CostType::MeterSubCategory),
+            Some((3, 2))
+        );
+        assert!(summary.validate_resource_count_totals().is_err());
+        let without_counts = bills.cost_by_any_summary(&filter);
+        assert!(without_counts.resource_counts.is_empty());
+        assert_eq!(without_counts.distinct_resource_count, None);
+        assert!(without_counts.validate_resource_count_totals().is_ok());
+    }
+
+    #[test]
+    fn count_comparison_is_current_minus_previous_including_removed_groups() {
+        let latest = crate::bills::Bills {
+            bills: vec![
+                count_entry("/one", "A", "prod"),
+                count_entry("/two", "A", "prod"),
+            ],
+            ..Default::default()
+        };
+        let previous = crate::bills::Bills {
+            bills: vec![
+                count_entry("/one", "A", "prod"),
+                count_entry("/three", "B", "prod"),
+            ],
+            ..Default::default()
+        };
+        let filter = count_filter(None);
+        let mut current = latest.cost_by_any_summary_with_counts(&filter, true);
+        let old = previous.cost_by_any_summary_with_counts(&filter, true);
+        current.merge_summaries(&old);
+        assert_eq!(
+            current.resource_counts[&(CostType::MeterCategory, "Compute".into())],
+            0
+        );
+        assert_eq!(
+            current.resource_counts[&(CostType::MeterSubCategory, "Compute__A".into())],
+            1
+        );
+        assert_eq!(
+            current.resource_counts[&(CostType::MeterSubCategory, "Compute__B".into())],
+            -1
+        );
+        assert_eq!(
+            current.resource_count_totals(CostType::MeterSubCategory),
+            Some((0, 0))
+        );
+        assert!(current.validate_resource_count_totals().is_ok());
+    }
+
+    #[test]
+    fn count_comparison_detects_different_sum_and_unique_deltas() {
+        let latest = crate::bills::Bills {
+            bills: vec![
+                count_entry("/one", "A", "prod"),
+                count_entry("/one", "B", "prod"),
+            ],
+            ..Default::default()
+        };
+        let previous = crate::bills::Bills {
+            bills: vec![count_entry("/two", "A", "prod")],
+            ..Default::default()
+        };
+        let filter = count_filter(None);
+        let mut current = latest.cost_by_any_summary_with_counts(&filter, true);
+        let old = previous.cost_by_any_summary_with_counts(&filter, true);
+        current.merge_summaries(&old);
+        assert_eq!(
+            current.resource_count_totals(CostType::MeterSubCategory),
+            Some((1, 0))
+        );
+        assert!(current.validate_resource_count_totals().is_err());
+    }
 
     #[test]
     fn test_cost_by_resource_name() {

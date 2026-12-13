@@ -9,6 +9,11 @@ Diagram - [Flow Diagram](flowchartTD.md)
 * in folder ./bill_analysis ( cd bill_analysis )
   * cargo run -- -h
 
+If blob storage reports an issuer mismatch, authenticate Azure CLI to the
+storage account's tenant with `az login --tenant <storage-account-tenant-id>`.
+For service principals or other credentials, check their tenant configuration.
+The storage account tenant may differ from `ENTRA_TENANT_ID`.
+
 ## Subcommands
 
 ### Command bill-summary
@@ -39,6 +44,36 @@ Diagram - [Flow Diagram](flowchartTD.md)
        ./bill_analysis.rs --bill-path ./csv_data/Detail_Enrollment_70785102_202410_en.csv --bill-prev-subtract-path ./csv_data/Detail_Enrollment_70785102_202409_en.csv --resource-group ".*"
        # Filter tags and display details for specific tag
        cargo run --release -- --tag-filter "hours_of_operation=24\*7|24x7" --tag-summarise "hours_of_operation"
+
+#### Count billed resources
+
+Use `--count` to show the number of distinct billed resource IDs beside each
+meter category and subcategory:
+
+```bash
+cargo run --release -- --subscription '(^|-)prod$' \
+  --meter-category 'SQL|PostgreSQL|MySQL|Cosmos|Kubernetes|Event Hub|Service Bus' \
+  --count --cost-min-display 0
+```
+
+IDs are compared case-insensitively; rows with an empty resource ID are excluded
+from the count but remain in the costs. A resource can appear in more than one
+subcategory, so counts should not be summed. Counts are based on IDs billed in
+the selected period, not the current Azure inventory or necessarily application
+instances. Zero-cost rows are still hidden by `--cost-min-display 0`. When a
+previous bill is subtracted, `Cnt` is the current count minus
+the previous count for each group, not a count of resources added or removed.
+The meter summary shows `Cnt` (sum of group counts) and `Unique` (distinct IDs
+across the filtered bill). Both include groups hidden by the cost threshold.
+If the two totals differ, the report finishes and the command exits with an
+error. This can happen normally when an ID appears in multiple groups. In a
+comparison, both totals are differences, so overlaps in the two months may
+cancel out.
+
+The optional count stores references to existing IDs for each distinct
+resource/category and resource/subcategory pair, plus a temporary set for the
+overall unique count. Memory therefore grows with those distinct pairs, rather
+than the number of billing rows. Without `--count`, these sets stay empty.
 
 ### Command resource-price
 

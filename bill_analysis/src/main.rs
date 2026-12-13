@@ -24,6 +24,7 @@ async fn main() {
         cost_min_display: app.global_opts.cost_min_display,
         tag_list: app.global_opts.tag_list,
         debug,
+        count: app.global_opts.count,
     };
     match app.command {
         Some(Commands::BillSummary(args)) => {
@@ -104,6 +105,10 @@ async fn main() {
                 previous_bill,
                 &display_opts,
             )
+            .unwrap_or_else(|e| {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            })
         }
     }
     println!(

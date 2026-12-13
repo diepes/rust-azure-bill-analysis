@@ -86,6 +86,8 @@ pub struct DisplayOpts {
     pub tag_list: bool,
     /// Print debug diagnostics.
     pub debug: bool,
+    /// Show distinct billed resource IDs by meter category and subcategory.
+    pub count: bool,
 }
 
 #[derive(Debug, Args)]
@@ -105,4 +107,7 @@ pub struct GlobalOpts {
     /// list all uniq tags names and number of uniq tags.
     #[arg(long)]
     pub tag_list: bool,
+    /// Count distinct billed resource IDs by meter category and subcategory.
+    #[arg(long)]
+    pub count: bool,
 }

@@ -141,7 +141,7 @@ pub fn display_cost_by_filter(
     latest_bill: Bills,
     previous_bill: Option<Bills>,
     display_opts: &DisplayOpts,
-) {
+) -> Result<(), String> {
     println!();
     println!(
         "Filter Azure name:{}, rg:{}, sub:{}, cat:{}, tag_filter:{}, tag_summarise:{}, location:{}, reservation:{}, invoice_section:{}.\n",
@@ -161,7 +161,7 @@ pub fn display_cost_by_filter(
     let mut display_date = latest_bill.file_short_name.clone();
 
     let is_comparison = previous_bill.is_some();
-    let mut bill_summary = latest_bill.cost_by_any_summary(filter);
+    let mut bill_summary = latest_bill.cost_by_any_summary_with_counts(filter, display_opts.count);
     let mut total_cost = bill_summary.filtered_cost_total;
     let mut total_cost_usd = bill_summary.filtered_cost_total_usd;
     // If we got a previous bill calculate summary and subtract.
@@ -171,7 +171,8 @@ pub fn display_cost_by_filter(
             display_date = display_date,
             prev_date = prev_bill.file_short_name
         );
-        let prev_bill_summary = prev_bill.cost_by_any_summary(filter);
+        let prev_bill_summary =
+            prev_bill.cost_by_any_summary_with_counts(filter, display_opts.count);
         bill_summary.merge_summaries(&prev_bill_summary);
         total_cost = bill_summary.filtered_cost_total;
         total_cost_usd = bill_summary.filtered_cost_total_usd;
@@ -259,7 +260,7 @@ pub fn display_cost_by_filter(
     }
 
     // print MeterSubCategory bill details
-    if !filter.meter_category.is_empty() {
+    if !filter.meter_category.is_empty() || display_opts.count {
         println!(
             "## MeterSubCategory bill details {} '{}'",
             filter.resource_group, display_date
@@ -274,7 +275,7 @@ pub fn display_cost_by_filter(
         println!()
     }
     // print MeterCategory bill details
-    if !filter.meter_category.is_empty() {
+    if !filter.meter_category.is_empty() || display_opts.count {
         println!(
             "## MeterCategory bill details {} '{}'",
             filter.resource_group, display_date
@@ -287,6 +288,17 @@ pub fn display_cost_by_filter(
             is_comparison,
         );
         println!()
+    }
+
+    if display_opts.count {
+        println!(
+            "Resource counts are distinct non-empty billed resource IDs; they are not current inventory.{}",
+            if is_comparison {
+                " Count changes are current minus previous."
+            } else {
+                ""
+            }
+        );
     }
 
     // print Tag bill details
@@ -416,6 +428,10 @@ pub fn display_cost_by_filter(
         // }
         // }
     }
+    if display_opts.count {
+        bill_summary.validate_resource_count_totals()?;
+    }
+    Ok(())
 }
 
 fn sort_calc_total<'a>(
@@ -462,11 +478,26 @@ fn print_summary(
             RowColour::Blue => part1.blue().to_string(),
             RowColour::Cyan => part1.cyan().to_string(),
         };
-        println!(
-            " bill_details: '{color_cost}' :: {t_short}:'{name}'",
-            t_short = cost_type.as_short(),
-            name = row.name,
-        );
+        if display_opts.count
+            && matches!(cost_type, CostType::MeterCategory | CostType::MeterSubCategory)
+        {
+            let count = bill_summary
+                .resource_counts
+                .get(&(cost_type, row.name.clone()))
+                .copied()
+                .unwrap_or_default();
+            println!(
+                " bill_details: '{color_cost}' :Cnt:{count:02}: {t_short}:'{name}'",
+                t_short = cost_type.as_short(),
+                name = row.name,
+            );
+        } else {
+            println!(
+                " bill_details: '{color_cost}' :: {t_short}:'{name}'",
+                t_short = cost_type.as_short(),
+                name = row.name,
+            );
+        }
     }
 
     if prepared.skipped_count > 0 {
@@ -488,8 +519,18 @@ fn print_summary(
         } else {
             f64_to_currency(prepared.total, 2).red().bold().to_string()
         };
+        let counts = if display_opts.count
+            && matches!(cost_type, CostType::MeterCategory | CostType::MeterSubCategory)
+        {
+            let (sum, unique) = bill_summary
+                .resource_count_totals(cost_type)
+                .expect("resource counts must be calculated when --count is enabled");
+            format!(" (Cnt:{sum} Unique:{unique})")
+        } else {
+            String::new()
+        };
         println!(
-            "     Total #{total_count} {cost_type} filtered cost {cur} {total_colored}  (US$ {total_usd})",
+            "     Total #{total_count}{counts} {cost_type} filtered cost {cur} {total_colored}  (US$ {total_usd})",
             cost_type = cost_type.as_str(),
             cur = cur,
             total_usd = f64_to_currency(prepared.total_usd, 2).bold(),
@@ -577,6 +618,7 @@ mod tests {
             cost_min_display: 0.0,
             tag_list: false,
             debug: false,
+            count: false,
         };
         let prepared = prepare_rows(&summary, CostType::ResourceGroup, &opts);
 
@@ -598,6 +640,7 @@ mod tests {
             cost_min_display: 10.0,
             tag_list: false,
             debug: false,
+            count: false,
         };
         let prepared = prepare_rows(&summary, CostType::ResourceGroup, &opts);
 
@@ -621,6 +664,7 @@ mod tests {
             cost_min_display: 0.0,
             tag_list: false,
             debug: false,
+            count: false,
         };
         let plan = build_display_plan(&summary, CostType::ResourceGroup, &opts);
         assert_eq!(plan.rows.len(), 3, "expected 3 rows in plan");
@@ -639,6 +683,7 @@ mod tests {
             cost_min_display: 0.0,
             tag_list: false,
             debug: false,
+            count: false,
         };
         let plan = build_display_plan(&summary, CostType::ResourceGroup, &opts);
         let row = &plan.rows[0];
